@@ -1,0 +1,16 @@
+# Virtual environment
+.venv/
+
+# Dataset (never committed)
+data/
+
+# Python and tool caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.cache/
+
+# Training checkpoints (keep exported models/model.onnx tracked)
+models/*.pt
+models/*.pth
