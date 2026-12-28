@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 import soundfile as sf
 
-from src.audio import N_MELS, TARGET_NUM_SAMPLES, load_audio, log_mel
+from src.audio import N_MELS, TARGET_NUM_SAMPLES, inspect_audio, load_audio, log_mel
 from src.data import METADATA_PATH, PROJECT_ROOT, SPLITS_PATH, load_dataset_with_splits
 
 EXPECTED_SPEC_SHAPE = (N_MELS, 301)
@@ -67,9 +67,11 @@ def test_metadata_splits_disjoint_if_present() -> None:
 @pytest.mark.parametrize(
     ("duration_sec", "sample_rate", "channels", "amplitude"),
     [
+        (0.0, 16000, 1, 0.0),   # empty 0-sample WAV -> safe zeros
         (1.0, 16000, 1, 0.4),   # shorter than 3s -> padded
         (3.0, 16000, 1, 0.5),   # exact 3s
         (5.2, 16000, 1, 0.3),   # longer than 3s -> cut
+        (15.0, 16000, 1, 0.3),  # very long clip -> cut to 3s
         (2.2, 48000, 2, 0.6),   # stereo 48 kHz -> mono 16 kHz padded
         (2.5, 16000, 1, 0.0),   # pure silence -> safe zeros
     ],
@@ -88,7 +90,7 @@ def test_load_audio_and_log_mel_consistent_shapes(
     assert audio.dtype == np.float32
     assert np.all(np.isfinite(audio))
 
-    if amplitude > 0.0:
+    if amplitude > 0.0 and duration_sec > 0.0:
         assert np.isclose(np.max(np.abs(audio)), 1.0, atol=1e-4)
     else:
         assert np.all(audio == 0.0)
@@ -98,9 +100,33 @@ def test_load_audio_and_log_mel_consistent_shapes(
     assert spec.dtype == np.float32
     assert np.all(np.isfinite(spec))
 
-    if amplitude > 0.0:
+    if amplitude > 0.0 and duration_sec > 0.0:
         assert abs(float(np.mean(spec))) < 1e-4
         assert abs(float(np.std(spec)) - 1.0) < 1e-3
+
+
+def test_inspect_audio_edge_cases() -> None:
+    """Verify inspect_audio handles empty, silent, very long, and stereo buffers safely."""
+    empty_bytes = inspect_audio(io.BytesIO(b""))
+    assert not empty_bytes["ok"]
+
+    zero_samples = inspect_audio(_make_wav_buffer(0.0, 16000, channels=1, amplitude=0.0))
+    assert not zero_samples["ok"]
+    assert zero_samples["error"] == "empty_or_invalid_header"
+
+    silent = inspect_audio(_make_wav_buffer(2.5, 16000, channels=1, amplitude=0.0))
+    assert silent["ok"]
+    assert silent["is_silent"]
+
+    very_long = inspect_audio(_make_wav_buffer(15.0, 16000, channels=1, amplitude=0.3))
+    assert very_long["ok"]
+    assert not very_long["is_silent"]
+    assert np.isclose(very_long["duration_sec"], 15.0, atol=1e-3)
+
+    stereo = inspect_audio(_make_wav_buffer(2.5, 48000, channels=2, amplitude=0.4))
+    assert stereo["ok"]
+    assert not stereo["is_silent"]
+    assert stereo["sample_rate"] == 48000
 
 
 def test_real_clips_consistent_shape_if_present() -> None:

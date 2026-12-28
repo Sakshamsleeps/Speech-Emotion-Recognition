@@ -500,7 +500,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Generate reports/splits.csv and emotion spectrograms from existing data/metadata.csv.",
     )
+    parser.add_argument(
+        "--prepare-only",
+        action="store_true",
+        help="Download datasets and build data/metadata.csv without overwriting reports/splits.csv.",
+    )
     args = parser.parse_args(argv)
+
+    if args.prepare_only:
+        download_ravdess()
+        download_cremad()
+        build_metadata()
+        return 0
 
     if args.make_splits:
         metadata_df = pd.read_csv(METADATA_PATH)

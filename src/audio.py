@@ -14,8 +14,10 @@ TARGET_SR = 16000
 CLIP_DURATION_SEC = 3.0
 TARGET_NUM_SAMPLES = int(TARGET_SR * CLIP_DURATION_SEC)
 TRIM_TOP_DB = 25
+EMOTIONS = ["angry", "disgust", "fear", "happy", "neutral", "sad"]
 
 N_MELS = 64
+N_MFCC = 40
 N_FFT = 512
 WIN_LENGTH = int(0.025 * TARGET_SR)  # 25 ms -> 400 samples
 HOP_LENGTH = int(0.010 * TARGET_SR)  # 10 ms -> 160 samples
@@ -23,11 +25,15 @@ HOP_LENGTH = int(0.010 * TARGET_SR)  # 10 ms -> 160 samples
 SILENT_RMS_THRESHOLD = 1e-4
 
 
-def inspect_audio(path: str | Path) -> dict[str, Any]:
-    """Read an audio file and report health, duration, and amplitude stats."""
-    file_path = Path(path)
+def inspect_audio(
+    file: str | os.PathLike[str] | BinaryIO,
+    silent_rms_threshold: float = SILENT_RMS_THRESHOLD,
+) -> dict[str, Any]:
+    """Read an audio file or stream and report health, duration, and amplitude stats."""
     try:
-        samples, sample_rate = sf.read(file_path, dtype="float32", always_2d=False)
+        if hasattr(file, "seek"):
+            file.seek(0)
+        samples, sample_rate = sf.read(file, dtype="float32", always_2d=False)
     except Exception as exc:
         return {
             "ok": False,
@@ -70,7 +76,7 @@ def inspect_audio(path: str | Path) -> dict[str, Any]:
 
     max_abs = float(np.max(np.abs(samples)))
     rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
-    is_silent = max_abs == 0.0 or rms < SILENT_RMS_THRESHOLD
+    is_silent = max_abs == 0.0 or rms < silent_rms_threshold
 
     return {
         "ok": True,
@@ -141,3 +147,65 @@ def log_mel(audio: np.ndarray) -> np.ndarray:
         normalised = log_mel_db - mean
 
     return np.asarray(normalised, dtype=np.float32)
+
+
+def mfcc_features(audio: np.ndarray) -> np.ndarray:
+    """Compute mean and std over time of 40 MFCCs and their first-order deltas (160 features)."""
+    audio_f32 = np.asarray(audio, dtype=np.float32)
+    mfcc = librosa.feature.mfcc(
+        y=audio_f32,
+        sr=TARGET_SR,
+        n_mfcc=N_MFCC,
+        n_fft=N_FFT,
+        win_length=WIN_LENGTH,
+        hop_length=HOP_LENGTH,
+    )
+    delta = librosa.feature.delta(mfcc)
+    stacked = np.vstack([mfcc, delta])
+    mean = np.mean(stacked, axis=1)
+    std = np.std(stacked, axis=1)
+    return np.concatenate([mean, std]).astype(np.float32)
+
+
+def augment_audio(audio: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Apply random time shift and small Gaussian noise (training data only)."""
+    shifted = np.asarray(audio, dtype=np.float32).copy()
+    max_shift = int(0.25 * TARGET_SR)  # up to +-0.25s
+    shift = int(rng.integers(-max_shift, max_shift + 1))
+    if shift > 0:
+        shifted = np.pad(shifted[:-shift], (shift, 0), mode="constant")
+    elif shift < 0:
+        shifted = np.pad(shifted[-shift:], (0, -shift), mode="constant")
+
+    noise_std = float(rng.uniform(0.0, 0.015))
+    if noise_std > 0.0:
+        noise = rng.normal(0.0, noise_std, size=shifted.shape).astype(np.float32)
+        shifted = shifted + noise
+
+    peak = float(np.max(np.abs(shifted)))
+    if peak > 1.0:
+        shifted = shifted / peak
+    return np.asarray(shifted, dtype=np.float32)
+
+
+def spec_augment(
+    spec: np.ndarray,
+    rng: np.random.Generator,
+    max_freq_mask: int = 8,
+    max_time_mask: int = 30,
+) -> np.ndarray:
+    """Apply SpecAugment frequency and time masking to a normalized log-mel spectrogram."""
+    augmented = np.asarray(spec, dtype=np.float32).copy()
+    num_mels, num_frames = augmented.shape
+
+    freq_width = int(rng.integers(0, max_freq_mask + 1))
+    if freq_width > 0:
+        f0 = int(rng.integers(0, max(1, num_mels - freq_width + 1)))
+        augmented[f0 : f0 + freq_width, :] = 0.0
+
+    time_width = int(rng.integers(0, max_time_mask + 1))
+    if time_width > 0:
+        t0 = int(rng.integers(0, max(1, num_frames - time_width + 1)))
+        augmented[:, t0 : t0 + time_width] = 0.0
+
+    return augmented

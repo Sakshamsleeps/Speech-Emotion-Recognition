@@ -1,8 +1,15 @@
 # Virtual environment
 .venv/
 
-# Dataset (never committed)
+# Dataset and local secrets (never committed)
 data/
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Local packaging & agent helpers
+*.zip
+.agents/
 
 # Python and tool caches
 __pycache__/
@@ -14,3 +21,4 @@ __pycache__/
 # Training checkpoints (keep exported models/model.onnx tracked)
 models/*.pt
 models/*.pth
+models/*.joblib
